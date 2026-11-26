@@ -1,3 +1,5 @@
+import sys
+
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -7,17 +9,21 @@ import redis
 from dotenv import load_dotenv
 from openai import OpenAI
 from mcp import ClientSession, StdioServerParameters
+from mcp.client.streamable_http import streamable_http_client
+
 from mcp.client.stdio import stdio_client
 import logging
 from guardrails import validar_entrada, validar_saida
+
+err_handler = logging.StreamHandler(sys.stderr)
+err_handler.setLevel(logging.ERROR)
 
 logging.basicConfig(
     level=logging.DEBUG,
     format="%(asctime)s - [%(name)s] - %(levelname)s - %(message)s",
     handlers=[
-        logging.FileHandler(
-            "cliente.log", encoding="utf-8"
-        ),
+        logging.StreamHandler(sys.stdout),
+        err_handler,
     ],
 )
 
@@ -25,10 +31,8 @@ app = FastAPI()
 load_dotenv()
 client = OpenAI()
 
-redis_client = redis.Redis(host="localhost", port=6379, db=0, decode_responses=True)
+redis_client = redis.Redis(host=os.getenv("REDIS_URL"), port=os.getenv("REDIS_PORT"), db=0, decode_responses=True)
 
-SERVER_ENV_PYTHON = os.path.expanduser(os.getenv("SERVER_ENV_PYTHON"))
-SERVER_PATH = os.path.expanduser(os.getenv("SERVER_PATH"))
 LIMITE_VOLTAS_FERRAMENTAS = 5 #Limite de voltas que o cliente pode dar para encontrar a resposta
 
 app.add_middleware(
@@ -65,10 +69,7 @@ def salvar_historico(session_id: str, messages: list):
 @app.post("/chat")
 async def run_chat_agent(payload: ChatRequest):
     contador_sequence = 0
-    server_params = StdioServerParameters(
-        command=SERVER_ENV_PYTHON,
-        args=[SERVER_PATH]
-    )
+    server_url=os.getenv("SERVER_URL")
 
     try:
         entrada = validar_entrada(payload.message)
@@ -83,7 +84,7 @@ async def run_chat_agent(payload: ChatRequest):
                 "response": entrada.motivo_bloqueio
             }
             
-        async with stdio_client(server_params) as (read, write):
+        async with streamable_http_client(url=server_url) as (read, write):
             async with ClientSession(read, write) as session:
                 await session.initialize()
 
